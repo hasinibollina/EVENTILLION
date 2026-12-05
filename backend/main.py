@@ -31,11 +31,9 @@ except ImportError:
     from reviews import router as reviews_router
 
 try:
-    from backend.database import engine, get_db
-    from backend.venues import check_venue_availability
+    from backend.database import engine
 except ImportError:
-    from database import engine, get_db
-    from venues import check_venue_availability
+    from database import engine
 
 
 logging.basicConfig(level=logging.INFO)
@@ -75,17 +73,6 @@ app.include_router(vendors_router)
 app.include_router(venues_router)
 
 
-@app.get("/venues/{venue_id}/availability", tags=["Venues"])
-def check_venue_availability_alias(
-    venue_id: int,
-    start: str = Query(..., description="Start ISO datetime"),
-    end: str = Query(..., description="End ISO datetime"),
-    exclude_event_id: int | None = Query(default=None),
-    db=Depends(get_db)
-):
-    return check_venue_availability(venue_id, start, end, exclude_event_id, db)
-
-
 # ============================================================
 # CORS
 # ============================================================
@@ -100,13 +87,8 @@ app.add_middleware(
 
 
 # ============================================================
-# LOOKUP & MANAGEMENT TABLES
+# LOOKUP TABLES (READ-ONLY)
 # ============================================================
-
-class CategoryCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=80)
-    description: Optional[str] = Field(default=None, max_length=255)
-
 
 @app.get("/api/services")
 def list_services():
@@ -142,55 +124,6 @@ def list_categories():
 
     except Exception as exc:
         _db_error("Could not load categories", exc)
-
-
-@app.post("/api/categories", status_code=status.HTTP_201_CREATED)
-def create_category(category_data: CategoryCreate):
-    name = category_data.name.strip()
-    if not name:
-        raise HTTPException(status_code=400, detail="Category name cannot be empty.")
-    try:
-        with engine.begin() as conn:
-            existing = conn.execute(
-                text("SELECT category_id FROM categories WHERE LOWER(name) = LOWER(:name)"),
-                {"name": name}
-            ).scalar()
-            if existing:
-                raise HTTPException(status_code=409, detail=f"Category '{name}' already exists.")
-
-            new_cat = conn.execute(
-                text("""
-                    INSERT INTO categories (name, description)
-                    VALUES (:name, :description)
-                    RETURNING category_id, name, description
-                """),
-                {
-                    "name": name,
-                    "description": category_data.description.strip() if category_data.description else None
-                }
-            ).mappings().one()
-            return dict(new_cat)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        _db_error("Could not create category", exc)
-
-
-@app.delete("/api/categories/{category_id}")
-def delete_category(category_id: int):
-    try:
-        with engine.begin() as conn:
-            deleted = conn.execute(
-                text("DELETE FROM categories WHERE category_id = :id RETURNING category_id"),
-                {"id": category_id}
-            ).scalar_one_or_none()
-            if not deleted:
-                raise HTTPException(status_code=404, detail="Category not found.")
-            return {"message": "Category deleted successfully", "category_id": category_id}
-    except HTTPException:
-        raise
-    except Exception as exc:
-        _db_error("Could not delete category", exc)
 
 
 # ============================================================

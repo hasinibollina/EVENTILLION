@@ -1,6 +1,6 @@
 """Event CRUD endpoints with role and ownership checks."""
 import logging
-from datetime import datetime, time
+from datetime import datetime
 from decimal import Decimal
 from typing import Optional
 from uuid import UUID
@@ -84,130 +84,6 @@ def check_status(value):
         )
 
 
-def _format_clock_display(t):
-    if hasattr(t, "strftime"):
-        formatted = t.strftime("%I:%M %p")
-        return formatted.lstrip("0") if formatted.startswith("0") else formatted
-    return str(t)
-
-
-def _validate_event_timing_and_conflict(
-    conn,
-    venue_id: Optional[int],
-    start_time,
-    end_time,
-    exclude_event_id: Optional[int] = None,
-):
-    if not venue_id or not start_time or not end_time:
-        return
-
-    # 1. Confirm selected venue exists and is active
-    venue = conn.execute(
-        text("SELECT venue_id, name, is_active FROM venues WHERE venue_id = :venue_id"),
-        {"venue_id": venue_id},
-    ).mappings().one_or_none()
-
-    if venue is None:
-        raise HTTPException(status_code=400, detail="Selected venue does not exist.")
-
-    if venue["is_active"] is False:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Venue '{venue['name']}' is currently inactive and unavailable for event creation.",
-        )
-
-    # 2. Parse start and end as datetime
-    if isinstance(start_time, str):
-        start = datetime.fromisoformat(start_time.replace("Z", "+00:00"))
-    else:
-        start = start_time
-
-    if isinstance(end_time, str):
-        end = datetime.fromisoformat(end_time.replace("Z", "+00:00"))
-    else:
-        end = end_time
-
-    day_names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-    day_name = day_names[start.weekday()]
-
-    # 3. Check venue operating hours on the event starting weekday
-    opening = conn.execute(
-        text("""
-            SELECT open_time, close_time, is_closed
-            FROM venueoperatinghours
-            WHERE venue_id = :venue_id AND day_of_week = :day
-        """),
-        {"venue_id": venue_id, "day": start.weekday()},
-    ).mappings().one_or_none()
-
-    if opening is None:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Operating hours have not been configured for this venue on {day_name}.",
-        )
-
-    if opening["is_closed"]:
-        raise HTTPException(
-            status_code=400,
-            detail=f"The venue is closed on {day_name}.",
-        )
-
-    if opening["open_time"] is None or opening["close_time"] is None:
-        raise HTTPException(
-            status_code=400,
-            detail=f"The venue's operating hours for {day_name} are incomplete.",
-        )
-
-    allowed_hours = f"{_format_clock_display(opening['open_time'])} – {_format_clock_display(opening['close_time'])}"
-    start_clock = start.time().replace(tzinfo=None) if hasattr(start, "time") else start
-    end_clock = end.time().replace(tzinfo=None) if hasattr(end, "time") else end
-
-    if start_clock < opening["open_time"]:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Event start time ({_format_clock_display(start_clock)}) is earlier than venue opening hours on {day_name} ({allowed_hours}).",
-        )
-
-    if start.date() == end.date():
-        if end_clock > opening["close_time"]:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Event end time ({_format_clock_display(end_clock)}) is later than venue closing hours on {day_name} ({allowed_hours}).",
-            )
-
-    # 4. Prevent overlapping non-cancelled events at the same venue
-    overlap_sql = """
-        SELECT title, start_time, end_time
-        FROM events
-        WHERE venue_id = :venue_id
-          AND LOWER(status) <> 'cancelled'
-          AND start_time < :end_time
-          AND end_time > :start_time
-    """
-    params = {
-        "venue_id": venue_id,
-        "start_time": start,
-        "end_time": end,
-    }
-
-    if exclude_event_id is not None:
-        overlap_sql += " AND event_id <> :exclude_id"
-        params["exclude_id"] = exclude_event_id
-
-    conflict = conn.execute(
-        text(overlap_sql + " LIMIT 1"),
-        params,
-    ).mappings().one_or_none()
-
-    if conflict:
-        c_start = _format_clock_display(conflict["start_time"].time()) if hasattr(conflict["start_time"], "time") else str(conflict["start_time"])
-        c_end = _format_clock_display(conflict["end_time"].time()) if hasattr(conflict["end_time"], "time") else str(conflict["end_time"])
-        raise HTTPException(
-            status_code=409,
-            detail=f"This venue already has an event scheduled during that time: '{conflict['title']}' ({c_start} – {c_end}).",
-        )
-
-
 # Event rows with category/venue names and ticket totals, used by the list endpoints
 EVENT_LIST_SQL = """
     SELECT e.event_id, e.title, e.description, e.organizer_id,
@@ -279,101 +155,6 @@ def get_event(event_id: int):
     return dict(row)
 
 
-def validate_venue_booking(
-    conn,
-    venue_id: Optional[int],
-    start_time: datetime,
-    end_time: datetime,
-    capacity: Optional[int],
-    event_status: str,
-    exclude_event_id: Optional[int] = None,
-):
-    """Server-side venue validation: hours, capacity limit, and concurrency-locked overlap conflict check."""
-    if venue_id is None:
-        return
-
-    # Lock venue row in transaction to serialize concurrent bookings and prevent race conditions
-    venue = conn.execute(
-        text("""
-            SELECT venue_id, name, capacity, opening_time, closing_time
-            FROM venues
-            WHERE venue_id = :venue_id
-            FOR UPDATE
-        """),
-        {"venue_id": venue_id},
-    ).mappings().one_or_none()
-
-    if venue is None:
-        raise HTTPException(status_code=400, detail="Selected venue does not exist")
-
-    # 1. Capacity validation
-    if capacity is not None and capacity > venue["capacity"]:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Event capacity ({capacity}) exceeds venue maximum capacity ({venue['capacity']})"
-        )
-
-    # 2. Venue operating hours validation
-    open_time = venue["opening_time"] or time(8, 0)
-    close_time = venue["closing_time"] or time(22, 0)
-    open_str = open_time.strftime("%H:%M")
-    close_str = close_time.strftime("%H:%M")
-
-    if start_time.time() < open_time:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Venue is open {open_str}-{close_str}. Your event starts at {start_time.strftime('%H:%M')}."
-        )
-
-    if end_time.time() > close_time:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Venue is open {open_str}-{close_str}. Your event ends at {end_time.strftime('%H:%M')}."
-        )
-
-    if start_time.date() != end_time.date():
-        raise HTTPException(
-            status_code=400,
-            detail=f"Venue is open {open_str}-{close_str} daily. Multi-day/overnight events outside venue hours are not permitted."
-        )
-
-    # 3. Overlap conflict validation: existing.start_time < new.end_time AND existing.end_time > new.start_time
-    if event_status != "cancelled":
-        params = {
-            "venue_id": venue_id,
-            "start_time": start_time,
-            "end_time": end_time,
-        }
-        exclude_clause = ""
-        if exclude_event_id is not None:
-            exclude_clause = "AND event_id <> :exclude_event_id"
-            params["exclude_event_id"] = exclude_event_id
-
-        conflict = conn.execute(
-            text(f"""
-                SELECT event_id, title, start_time, end_time
-                FROM events
-                WHERE venue_id = :venue_id
-                  AND status <> 'cancelled'
-                  AND start_time < :end_time
-                  AND end_time > :start_time
-                  {exclude_clause}
-                ORDER BY start_time ASC
-                LIMIT 1
-            """),
-            params,
-        ).mappings().one_or_none()
-
-        if conflict is not None:
-            c_start = conflict["start_time"].strftime("%H:%M")
-            c_end = conflict["end_time"].strftime("%H:%M")
-            c_date = conflict["start_time"].strftime("%d-%m-%Y")
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Venue already booked: '{conflict['title']}' from {c_start} to {c_end} on {c_date}."
-            )
-
-
 @router.post("", status_code=status.HTTP_201_CREATED)
 def create_event(event: EventCreate, user=Depends(require_event_manager)):
     """Create an event; organizer_id always comes from the verified token."""
@@ -398,14 +179,8 @@ def create_event(event: EventCreate, user=Depends(require_event_manager)):
                 {**values, "organizer_id": str(user.id)},
             ).mappings().one()
             return dict(row)
-    except IntegrityError as exc:
-        err_msg = str(exc)
-        if "23P01" in err_msg or "Venue booking conflict" in err_msg:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Venue booking conflict: Another active event is already scheduled at this venue during the selected time period."
-            )
-        raise HTTPException(status_code=400, detail="Invalid category or venue data")
+    except IntegrityError:
+        raise HTTPException(status_code=400, detail="Invalid category or venue")
     except HTTPException:
         raise
     except Exception:
@@ -440,7 +215,6 @@ def update_event(event_id: int, changes: EventUpdate, user=Depends(require_event
             if role != "admin" and str(existing["organizer_id"]) != str(user.id):
                 raise HTTPException(status_code=403, detail="You can only edit your own events")
 
-            target_venue_id = updates.get("venue_id", existing["venue_id"])
             start_time = updates.get("start_time", existing["start_time"])
             end_time = updates.get("end_time", existing["end_time"])
             if start_time is not None and end_time is not None and end_time <= start_time:
@@ -454,13 +228,7 @@ def update_event(event_id: int, changes: EventUpdate, user=Depends(require_event
             return dict(row)
     except HTTPException:
         raise
-    except IntegrityError as exc:
-        err_msg = str(exc)
-        if "23P01" in err_msg or "Venue booking conflict" in err_msg:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Venue booking conflict: Another active event is already scheduled at this venue during the selected time period."
-            )
+    except IntegrityError:
         raise HTTPException(status_code=400, detail="Invalid event data")
     except Exception:
         logger.exception("Could not update event")
@@ -736,59 +504,3 @@ def remove_vendor_from_event(
             status_code=503,
             detail="Could not remove vendor from event",
         )
-
-
-class EventVendorUpdate(BaseModel):
-    agreed_cost: Optional[Decimal] = None
-    booking_status: Optional[str] = None
-
-
-@router.patch("/{event_id}/vendors/{vendor_id}")
-def update_event_vendor(
-    event_id: int,
-    vendor_id: int,
-    data: EventVendorUpdate,
-    user=Depends(require_event_manager),
-):
-    """Update agreed cost or status of a selected vendor."""
-    role = get_user_role(user)
-
-    try:
-        with engine.begin() as conn:
-            event = conn.execute(
-                text("SELECT organizer_id FROM events WHERE event_id = :id"),
-                {"id": event_id},
-            ).mappings().one_or_none()
-
-            if event is None:
-                raise HTTPException(status_code=404, detail="Event not found")
-
-            if role != "admin" and str(event["organizer_id"]) != str(user.id):
-                raise HTTPException(status_code=403, detail="Forbidden")
-
-            updates = {}
-            if data.agreed_cost is not None:
-                if data.agreed_cost < 0:
-                    raise HTTPException(status_code=400, detail="Cost cannot be negative")
-                updates["agreed_cost"] = data.agreed_cost
-            if data.booking_status is not None:
-                updates["booking_status"] = data.booking_status.lower()
-
-            if not updates:
-                raise HTTPException(status_code=400, detail="No fields provided to update")
-
-            set_clauses = [f"{k} = :{k}" for k in updates.keys()]
-            conn.execute(
-                text(f"UPDATE event_vendors SET {', '.join(set_clauses)} WHERE event_id = :eid AND vendor_id = :vid"),
-                {**updates, "eid": event_id, "vid": vendor_id},
-            )
-
-            return {"message": "Vendor assignment updated successfully"}
-
-    except HTTPException:
-        raise
-    except Exception:
-        logger.exception("Could not update event vendor")
-        raise HTTPException(status_code=503, detail="Could not update event vendor")
-
-
