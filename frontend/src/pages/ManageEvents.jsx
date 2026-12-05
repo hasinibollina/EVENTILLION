@@ -74,25 +74,6 @@ function toInputDateTime(value) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function getDayOfWeekFromDateString(isoStr) {
-  if (!isoStr) return null;
-  const match = isoStr.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!match) return null;
-  const year = parseInt(match[1], 10);
-  const month = parseInt(match[2], 10) - 1;
-  const day = parseInt(match[3], 10);
-  const d = new Date(year, month, day);
-  const jsDay = d.getDay(); // 0 is Sunday, 1 is Monday ... 6 is Saturday
-  return (jsDay + 6) % 7; // 0 is Monday ... 6 is Sunday
-}
-
-function getTimeFromDateString(isoStr) {
-  if (!isoStr) return null;
-  const match = isoStr.match(/T(\d{2}):(\d{2})/);
-  if (!match) return null;
-  return `${match[1]}:${match[2]}:00`;
-}
-
 export default function ManageEvents() {
   const { user } = useAuth();
   const toast = useToast();
@@ -120,16 +101,6 @@ export default function ManageEvents() {
   const [formData, setFormData] = useState(EMPTY_FORM);
   const [formErrors, setFormErrors] = useState({});
   const [saving, setSaving] = useState(false);
-
-  // Venue Operating Hours state
-  const [venueHours, setVenueHours] = useState([]);
-  const [loadingHours, setLoadingHours] = useState(false);
-
-  // Quick Add Category Modal state
-  const [showCategoryModal, setShowCategoryModal] = useState(false);
-  const [newCategoryName, setNewCategoryName] = useState('');
-  const [newCategoryDesc, setNewCategoryDesc] = useState('');
-  const [categorySubmitting, setCategorySubmitting] = useState(false);
 
   // Cancel confirmation modal
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
@@ -330,6 +301,131 @@ export default function ManageEvents() {
     });
   };
 
+  // Selected venue object from list
+  const selectedVenue = useMemo(() => {
+    if (!formData.venue_id) return null;
+    return venues.find((v) => String(v.venue_id || v.id) === String(formData.venue_id)) || null;
+  }, [venues, formData.venue_id]);
+
+  // Capacity warning against selected venue
+  const capacityWarning = useMemo(() => {
+    if (!selectedVenue || !formData.capacity) return '';
+    const cap = parseInt(formData.capacity, 10);
+    const maxCap = parseInt(selectedVenue.capacity, 10);
+    if (!isNaN(cap) && !isNaN(maxCap) && cap > maxCap) {
+      return `Event capacity (${cap}) exceeds venue max capacity (${maxCap}).`;
+    }
+    return '';
+  }, [selectedVenue, formData.capacity]);
+
+  // Real-time time & venue operating hours validation
+  const { timeError, hoursError } = useMemo(() => {
+    if (!formData.start_time || !formData.end_time) {
+      return { timeError: '', hoursError: '' };
+    }
+    const sDate = new Date(formData.start_time);
+    const eDate = new Date(formData.end_time);
+
+    if (isNaN(sDate.getTime()) || isNaN(eDate.getTime())) {
+      return { timeError: 'Invalid date/time format', hoursError: '' };
+    }
+
+    if (eDate <= sDate) {
+      return { timeError: 'End time must be after start time.', hoursError: '' };
+    }
+
+    if (selectedVenue) {
+      const openParts = (selectedVenue.opening_time || '08:00:00').split(':');
+      const closeParts = (selectedVenue.closing_time || '22:00:00').split(':');
+      const openH = parseInt(openParts[0] || '8', 10);
+      const openM = parseInt(openParts[1] || '0', 10);
+      const closeH = parseInt(closeParts[0] || '22', 10);
+      const closeM = parseInt(closeParts[1] || '0', 10);
+
+      const openStr = `${String(openH).padStart(2, '0')}:${String(openM).padStart(2, '0')}`;
+      const closeStr = `${String(closeH).padStart(2, '0')}:${String(closeM).padStart(2, '0')}`;
+
+      const startMinutes = sDate.getHours() * 60 + sDate.getMinutes();
+      const openMinutes = openH * 60 + openM;
+      const endMinutes = eDate.getHours() * 60 + eDate.getMinutes();
+      const closeMinutes = closeH * 60 + closeM;
+
+      const sHourStr = `${String(sDate.getHours()).padStart(2, '0')}:${String(sDate.getMinutes()).padStart(2, '0')}`;
+      const eHourStr = `${String(eDate.getHours()).padStart(2, '0')}:${String(eDate.getMinutes()).padStart(2, '0')}`;
+
+      if (startMinutes < openMinutes) {
+        return {
+          timeError: '',
+          hoursError: `Venue is open ${openStr}-${closeStr}. Your event starts at ${sHourStr}.`,
+        };
+      }
+      if (endMinutes > closeMinutes) {
+        return {
+          timeError: '',
+          hoursError: `Venue is open ${openStr}-${closeStr}. Your event ends at ${eHourStr}.`,
+        };
+      }
+      if (sDate.toDateString() !== eDate.toDateString()) {
+        return {
+          timeError: '',
+          hoursError: `Venue is open ${openStr}-${closeStr} daily. Multi-day/overnight events outside venue hours are not permitted.`,
+        };
+      }
+    }
+
+    return { timeError: '', hoursError: '' };
+  }, [formData.start_time, formData.end_time, selectedVenue]);
+
+  // Debounced availability check
+  useEffect(() => {
+    if (!modalOpen || !formData.venue_id || !formData.start_time || !formData.end_time) {
+      setAvailabilityStatus(null);
+      return;
+    }
+
+    if (timeError || hoursError) {
+      setAvailabilityStatus(null);
+      return;
+    }
+
+    setAvailabilityStatus({ loading: true });
+    const timer = setTimeout(async () => {
+      try {
+        const sIso = new Date(formData.start_time).toISOString();
+        const eIso = new Date(formData.end_time).toISOString();
+        const res = await venuesApi.checkAvailability(
+          formData.venue_id,
+          sIso,
+          eIso,
+          editingEvent?.event_id
+        );
+        if (res.available) {
+          setAvailabilityStatus({ available: true, message: 'Venue available' });
+        } else {
+          setAvailabilityStatus({
+            available: false,
+            message: res.message || 'Venue conflict detected during selected times.',
+          });
+        }
+      } catch (err) {
+        setAvailabilityStatus({
+          available: false,
+          message: err.message || 'Could not verify venue availability.',
+        });
+      }
+    }, 300);
+
+    return () => clearTimeout(timer);
+  }, [
+    modalOpen,
+    formData.venue_id,
+    formData.start_time,
+    formData.end_time,
+    timeError,
+    hoursError,
+    editingEvent?.event_id,
+  ]);
+
   const handleOpenCreate = () => {
     setEditingEvent(null);
     const nextWeek = new Date(Date.now() + 7 * 86400000);
@@ -338,13 +434,14 @@ export default function ManageEvents() {
     setFormData({
       ...EMPTY_FORM,
       category_id: categories[0] ? String(categories[0].category_id) : '',
-      venue_id: venues[0] ? String(venues[0].venue_id) : '',
+      venue_id: venues[0] ? String(venues[0].venue_id || venues[0].id) : '',
       start_time: toInputDateTime(nextWeek),
       end_time: toInputDateTime(endNextWeek),
     });
     setVendorChoices({});
     setOriginalVendorChoices({});
     setFormErrors({});
+    setAvailabilityStatus(null);
     setModalOpen(true);
   };
 
@@ -364,6 +461,7 @@ export default function ManageEvents() {
     setVendorChoices({});
     setOriginalVendorChoices({});
     setFormErrors({});
+    setAvailabilityStatus(null);
     setModalOpen(true);
 
     // Pre-fill the vendors already linked to this event
@@ -414,22 +512,10 @@ export default function ManageEvents() {
   const validateForm = () => {
     const errs = {};
     const title = formData.title.trim();
-    if (!title) {
-      errs.title = 'Event title is required';
-    } else if (title.length > 150) {
-      errs.title = 'Event title cannot exceed 150 characters';
-    }
-
-    if (!formData.venue_id) {
-      errs.venue_id = 'Please select a venue';
-    }
-
-    if (!formData.start_time) {
-      errs.start_time = 'Start time is required';
-    }
-    if (!formData.end_time) {
-      errs.end_time = 'End time is required';
-    }
+    if (!title) errs.title = 'Event title is required';
+    else if (title.length > 150) errs.title = 'Event title cannot exceed 150 characters';
+    if (!formData.start_time) errs.start_time = 'Start time is required';
+    if (!formData.end_time) errs.end_time = 'End time is required';
     if (formData.start_time && formData.end_time && new Date(formData.end_time) <= new Date(formData.start_time)) {
       errs.end_time = 'End time must be later than start time';
     }
@@ -857,12 +943,11 @@ export default function ManageEvents() {
                   >
                     <option value="">Select a venue</option>
                     {venues.map((v) => (
-                      <option key={v.venue_id} value={String(v.venue_id)}>
-                        {v.name} ({v.city})
+                      <option key={v.venue_id || v.id} value={String(v.venue_id || v.id)}>
+                        {v.name} ({v.city || v.location || 'Location unassigned'})
                       </option>
                     ))}
                   </select>
-                  {formErrors.venue_id && <p className="text-xs text-red-700">{formErrors.venue_id}</p>}
                 </div>
               </div>
 
@@ -879,7 +964,9 @@ export default function ManageEvents() {
                     onChange={(e) => setFormData({ ...formData, start_time: e.target.value })}
                     className="w-full px-3.5 py-2.5 bg-sand-dark/30 border border-sand-dark rounded-xl text-xs font-medium text-ink focus:outline-none focus:ring-2 focus:ring-wine"
                   />
-                  {formErrors.start_time && <p className="text-xs text-red-700">{formErrors.start_time}</p>}
+                  {formErrors.start_time && !timeError && !hoursError && (
+                    <p className="text-xs text-red-700">{formErrors.start_time}</p>
+                  )}
                 </div>
 
                 <div className="space-y-1">
@@ -893,40 +980,11 @@ export default function ManageEvents() {
                     onChange={(e) => setFormData({ ...formData, end_time: e.target.value })}
                     className="w-full px-3.5 py-2.5 bg-sand-dark/30 border border-sand-dark rounded-xl text-xs font-medium text-ink focus:outline-none focus:ring-2 focus:ring-wine"
                   />
-                  {formErrors.end_time && <p className="text-xs text-red-700">{formErrors.end_time}</p>}
+                  {formErrors.end_time && !timeError && !hoursError && (
+                    <p className="text-xs text-red-700">{formErrors.end_time}</p>
+                  )}
                 </div>
               </div>
-
-              {/* Live Venue Operating Hours Schedule Indicator */}
-              {formData.venue_id && (
-                <div
-                  className={`p-3 rounded-xl border text-xs flex items-start gap-2.5 transition-all ${
-                    hoursInfo.status === 'closed' || hoursInfo.status === 'inactive'
-                      ? 'bg-red-50 border-red-200 text-red-800'
-                      : hoursInfo.hasWarning
-                      ? 'bg-amber-50 border-amber-200 text-amber-900'
-                      : hoursInfo.status === 'open'
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                      : 'bg-sand-dark/40 border-sand-dark text-ink/80'
-                  }`}
-                >
-                  {hoursInfo.status === 'closed' || hoursInfo.status === 'inactive' ? (
-                    <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                  ) : hoursInfo.hasWarning ? (
-                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                  ) : hoursInfo.status === 'open' ? (
-                    <Clock className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                  ) : (
-                    <Clock className="w-4 h-4 text-ink/50 shrink-0 mt-0.5" />
-                  )}
-                  <div className="flex-1">
-                    <p className="font-heading font-bold uppercase tracking-wider text-[11px]">
-                      {hoursInfo.title}
-                    </p>
-                    <p className="text-xs mt-0.5 leading-relaxed">{hoursInfo.message}</p>
-                  </div>
-                </div>
-              )}
 
               {/* Ticket Price & Total Capacity */}
               <div className="grid grid-cols-2 gap-3">
@@ -949,9 +1007,16 @@ export default function ManageEvents() {
                 </div>
 
                 <div className="space-y-1">
-                  <label className="block text-xs font-heading uppercase tracking-wider text-ink">
-                    Total Capacity <span className="text-red-700">*</span>
-                  </label>
+                  <div className="flex items-center justify-between">
+                    <label className="block text-xs font-heading uppercase tracking-wider text-ink">
+                      Total Capacity <span className="text-red-700">*</span>
+                    </label>
+                    {selectedVenue && (
+                      <span className="text-[11px] text-ink/60">
+                        Venue cap: <span className="font-semibold text-ink/80">{selectedVenue.capacity}</span>
+                      </span>
+                    )}
+                  </div>
                   <input
                     type="number"
                     min="1"
@@ -960,7 +1025,13 @@ export default function ManageEvents() {
                     onChange={(e) => setFormData({ ...formData, capacity: e.target.value })}
                     className="w-full px-3.5 py-2.5 bg-sand-dark/30 border border-sand-dark rounded-xl text-xs font-medium text-ink focus:outline-none focus:ring-2 focus:ring-wine"
                   />
-                  {formErrors.capacity && (
+                  {capacityWarning && (
+                    <p className="text-xs text-red-700 flex items-center gap-1 mt-1 font-medium">
+                      <AlertCircle className="w-3.5 h-3.5 flex-shrink-0" />
+                      <span>{capacityWarning}</span>
+                    </p>
+                  )}
+                  {formErrors.capacity && !capacityWarning && (
                     <p className="text-xs text-red-700">{formErrors.capacity}</p>
                   )}
                 </div>
@@ -1064,8 +1135,15 @@ export default function ManageEvents() {
                 </button>
                 <button
                   type="submit"
-                  disabled={saving}
-                  className="px-5 py-2.5 rounded-xl bg-wine text-sand font-heading text-xs uppercase tracking-wider font-bold hover:bg-wine-dark transition-all shadow-sm disabled:opacity-60"
+                  disabled={
+                    saving ||
+                    Boolean(timeError) ||
+                    Boolean(hoursError) ||
+                    Boolean(capacityWarning) ||
+                    Boolean(availabilityStatus?.loading) ||
+                    Boolean(availabilityStatus && !availabilityStatus.available)
+                  }
+                  className="px-5 py-2.5 rounded-xl bg-wine text-sand font-heading text-xs uppercase tracking-wider font-bold hover:bg-wine-dark transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {saving ? 'Saving…' : editingEvent ? 'Save Changes' : 'Create Event'}
                 </button>

@@ -1,14 +1,18 @@
+
 /**
  * Eventilion API Client
- * Plain fetch helper reading base URL from import.meta.env.VITE_API_URL
+ * Reads the backend URL from import.meta.env.VITE_API_URL.
  */
 
-export const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+export const API_BASE_URL = (
+  import.meta.env.VITE_API_URL || 'http://localhost:8000'
+).replace(/\/+$/, '');
 
 function getStoredToken() {
   try {
     const raw = localStorage.getItem('eventilion_user');
     if (!raw) return null;
+
     const parsed = JSON.parse(raw);
     return parsed?.token || parsed?.access_token || null;
   } catch {
@@ -17,14 +21,24 @@ function getStoredToken() {
 }
 
 async function request(endpoint, options = {}) {
-  const url = `${API_BASE_URL.replace(/\/$/, '')}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
-  
+  const path = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  const url = `${API_BASE_URL}${path}`;
+
   const headers = {
-    'Content-Type': 'application/json',
     ...options.headers,
   };
 
+  // Set JSON content type unless the request is uploading FormData.
+  const isFormData =
+    typeof FormData !== 'undefined' && options.body instanceof FormData;
+
+  if (!isFormData && !headers['Content-Type'] && !headers['content-type']) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  // Attach the saved login token when available.
   const token = getStoredToken();
+
   if (token && !headers['Authorization'] && !headers['authorization']) {
     headers['Authorization'] = `Bearer ${token}`;
   }
@@ -34,86 +48,112 @@ async function request(endpoint, options = {}) {
     headers,
   };
 
-  if (config.body && typeof config.body === 'object') {
+  // Convert JavaScript objects into JSON exactly once.
+  if (
+    config.body &&
+    typeof config.body === 'object' &&
+    !isFormData
+  ) {
     config.body = JSON.stringify(config.body);
   }
 
   try {
     const response = await fetch(url, config);
+
     let data = null;
     const contentType = response.headers.get('content-type');
-    
-    if (contentType && contentType.includes('application/json')) {
-      data = await response.json();
-    } else {
-      const text = await response.text();
-      try {
-        data = JSON.parse(text);
-      } catch {
-        data = text ? { detail: text } : null;
+
+    if (response.status !== 204) {
+      if (contentType && contentType.includes('application/json')) {
+        data = await response.json();
+      } else {
+        const text = await response.text();
+
+        if (text) {
+          try {
+            data = JSON.parse(text);
+          } catch {
+            data = { detail: text };
+          }
+        }
       }
     }
 
-    // Expired or invalid login token: clear the saved login and send the user to sign in again.
-    // (Supabase access tokens last about 1 hour.) Skip this for the login request itself.
-    if (response.status === 401 && token && !endpoint.startsWith('/api/auth/')) {
+    // Clear an expired login token and redirect to login.
+    if (
+      response.status === 401 &&
+      token &&
+      !endpoint.startsWith('/api/auth/')
+    ) {
       try {
         localStorage.removeItem('eventilion_user');
       } catch {
-        /* storage unavailable */
+        // Storage may be unavailable.
       }
-      if (!window.location.pathname.startsWith('/login')) {
+
+      if (
+        typeof window !== 'undefined' &&
+        !window.location.pathname.startsWith('/login')
+      ) {
         window.location.assign('/login?expired=1');
       }
     }
 
     if (!response.ok) {
-      // FastAPI sends detail as a string, or as a list of {loc, msg} for validation errors
       let errorMessage = data?.detail ?? data?.message;
+
       if (Array.isArray(errorMessage)) {
         errorMessage = errorMessage
-          .map((d) => (d?.loc ? `${d.loc.slice(1).join('.')}: ${d.msg}` : d?.msg || JSON.stringify(d)))
+          .map((item) =>
+            item?.loc
+              ? `${item.loc.slice(1).join('.')}: ${item.msg}`
+              : item?.msg || JSON.stringify(item)
+          )
           .join('; ');
-      } else if (errorMessage && typeof errorMessage === 'object') {
+      } else if (
+        errorMessage &&
+        typeof errorMessage === 'object'
+      ) {
         errorMessage = JSON.stringify(errorMessage);
       }
-      errorMessage = errorMessage || `Request failed with status ${response.status}`;
+
+      errorMessage =
+        errorMessage || `Request failed with status ${response.status}`;
+
       const error = new Error(errorMessage);
       error.status = response.status;
       error.data = data;
+
       throw error;
     }
 
     return data;
   } catch (err) {
-    // If it's a network error (e.g., backend not reachable)
-    if (!err.status) {
-      const networkErr = new Error(`Cannot connect to backend server at ${API_BASE_URL}.`);
-      networkErr.original = err;
-      throw networkErr;
+    if (err.status !== undefined) {
+      throw err;
     }
-    throw err;
+
+    const networkError = new Error(
+      `Cannot connect to backend server at ${API_BASE_URL}.`
+    );
+    networkError.original = err;
+
+    throw networkError;
   }
 }
 
-// Venues API  (backend: /api/venues, hours in table venueoperatinghours)
-// Every venue object returned here carries a `hours` array from /api/venue-hours.
-function groupHours(rows) {
-  const byVenue = {};
-  (rows || []).forEach((h) => {
-    (byVenue[h.venue_id] = byVenue[h.venue_id] || []).push(h);
-  });
-  return byVenue;
-}
+// --------------------------------------------------
+// Venues API
+// Backend: /api/venues
+// --------------------------------------------------
 
 export const venuesApi = {
-    getAll: async () => {
-    // Trailing slash matters: the backend route is /api/venues/ and browsers
-    // refuse the redirect FastAPI sends for /api/venues on authenticated requests.
+  getAll: async () => {
     const venues = await request('/api/venues/');
-    return (venues || []).map((v) => ({
-      ...v,
-      hours: v.hours || [],
+
+    return (venues || []).map((venue) => ({
+      ...venue,
+      hours: venue.hours || [],
     }));
   },
 
@@ -122,110 +162,183 @@ export const venuesApi = {
       request(`/api/venues/${id}`),
       request(`/api/venue-hours?venue_id=${id}`),
     ]);
-    return { ...venue, hours: hours || [] };
+
+    return {
+      ...venue,
+      hours: hours || [],
+    };
   },
 
-  // Backend responds with { message, venue }
-  create: async (venueData) => (await request('/api/venues/', { method: 'POST', body: venueData })).venue,
+  create: async (venueData) => {
+    const result = await request('/api/venues/', {
+      method: 'POST',
+      body: venueData,
+    });
 
-  update: async (id, venueData) =>
-    (await request(`/api/venues/${id}`, { method: 'PUT', body: venueData })).venue,
+    return result?.venue ?? result;
+  },
 
-  delete: (id) => request(`/api/venues/${id}`, { method: 'DELETE' }),
+  update: async (id, venueData) => {
+    const result = await request(`/api/venues/${id}`, {
+      method: 'PUT',
+      body: venueData,
+    });
 
-  getHours: (venueId) => request(venueId ? `/api/venue-hours?venue_id=${venueId}` : '/api/venue-hours'),
+    return result?.venue ?? result;
+  },
 
-  // Saves a 7-day schedule: updates days that already have a row, inserts the rest.
+  delete: (id) =>
+    request(`/api/venues/${id}`, {
+      method: 'DELETE',
+    }),
+
+  // Update existing operating-hour rows or insert missing rows.
   updateHours: async (id, hoursArray) => {
-    const existing = await request(`/api/venue-hours?venue_id=${id}`);
+    const existing = await request(
+      `/api/venue-hours?venue_id=${id}`
+    );
+
     const byDay = {};
-    (existing || []).forEach((h) => { byDay[Number(h.day_of_week)] = h; });
-    for (const h of hoursArray) {
+
+    (existing || []).forEach((hour) => {
+      byDay[Number(hour.day_of_week)] = hour;
+    });
+
+    for (const hour of hoursArray) {
       const body = {
-        day_of_week: Number(h.day_of_week),
-        open_time: h.is_closed ? null : h.open_time,
-        close_time: h.is_closed ? null : h.close_time,
-        is_closed: Boolean(h.is_closed),
+        day_of_week: Number(hour.day_of_week),
+        open_time: hour.is_closed ? null : hour.open_time,
+        close_time: hour.is_closed ? null : hour.close_time,
+        is_closed: Boolean(hour.is_closed),
       };
+
       const current = byDay[body.day_of_week];
+
       if (current) {
-        await request(`/api/venues/operating-hours/${current.hours_id}`, { method: 'PUT', body });
+        await request(
+          `/api/venues/operating-hours/${current.hours_id}`,
+          {
+            method: 'PUT',
+            body,
+          }
+        );
       } else {
-        await request(`/api/venues/${id}/operating-hours`, { method: 'POST', body });
+        await request(`/api/venues/${id}/operating-hours`, {
+          method: 'POST',
+          body,
+        });
       }
     }
   },
 };
 
-// Categories API (table: categories)
+// --------------------------------------------------
+// Categories API
+// --------------------------------------------------
+
 export const categoriesApi = {
   getAll: () => request('/api/categories'),
-  create: (data) => request('/api/categories', {
-    method: 'POST',
-    body: data,
-  }),
-  seed: () => request('/api/categories/seed', {
-    method: 'POST',
-  }),
-  delete: (id) => request(`/api/categories/${id}`, {
-    method: 'DELETE',
-  }),
 };
 
-// Services API (table: services, referenced by vendors.service_id)
+// --------------------------------------------------
+// Services API
+// --------------------------------------------------
+
 export const servicesApi = {
   getAll: () => request('/api/services'),
 };
 
-// Users / Auth API
-export const authApi = {
-  login: ({ email, password }) => request('/api/auth/login', {
-    method: 'POST',
-    body: { email, password },
-  }),
+// --------------------------------------------------
+// Authentication API
+// --------------------------------------------------
 
-  register: ({ full_name, email, password }) => request('/api/auth/signup', {
-    method: 'POST',
-    body: { full_name, email, password },
-  }),
+export const authApi = {
+  login: ({ email, password }) =>
+    request('/api/auth/login', {
+      method: 'POST',
+      body: { email, password },
+    }),
+
+  register: ({ full_name, email, password }) =>
+    request('/api/auth/signup', {
+      method: 'POST',
+      body: { full_name, email, password },
+    }),
 };
 
-// Events API (backend: backend/events.py, prefix /api/events)
+// --------------------------------------------------
+// Events API
+// --------------------------------------------------
+
 export const eventsApi = {
-  // Public list of all events (with category, venue and city names)
+  // Public list of events.
   getAll: () => request('/api/events'),
 
-  // Only the logged-in user's own events (needs login)
+  // Events belonging to the logged-in user.
   getMine: () => request('/api/events/mine'),
 
-  create: (eventData) => request('/api/events', {
-    method: 'POST',
-    body: eventData,
-  }),
+  create: (eventData) =>
+    request('/api/events', {
+      method: 'POST',
+      body: eventData,
+    }),
 
-  update: (id, eventData) => request(`/api/events/${id}`, {
-    method: 'PUT',
-    body: eventData,
-  }),
+  update: (id, eventData) =>
+    request(`/api/events/${id}`, {
+      method: 'PUT',
+      body: eventData,
+    }),
 
-  delete: (id) => request(`/api/events/${id}`, {
-    method: 'DELETE',
-  }),
+  delete: (id) =>
+    request(`/api/events/${id}`, {
+      method: 'DELETE',
+    }),
 
-  // Vendors linked to an event (table: event_vendors; one vendor per service per event)
-  getVendors: (eventId) => request(`/api/events/${eventId}/vendors`),
+  // Vendors assigned to an event.
+  getVendors: (eventId) =>
+    request(`/api/events/${eventId}/vendors`),
 
-  addVendor: (eventId, { vendor_id, agreed_cost = 0 }) => request(`/api/events/${eventId}/vendors`, {
-    method: 'POST',
-    body: { vendor_id, agreed_cost },
-  }),
+  addVendor: (eventId, { vendor_id, agreed_cost = 0 }) =>
+    request(`/api/events/${eventId}/vendors`, {
+      method: 'POST',
+      body: { vendor_id, agreed_cost },
+    }),
 
-  removeVendor: (eventId, vendorId) => request(`/api/events/${eventId}/vendors/${vendorId}`, {
-    method: 'DELETE',
-  }),
+  removeVendor: (eventId, vendorId) =>
+    request(`/api/events/${eventId}/vendors/${vendorId}`, {
+      method: 'DELETE',
+    }),
 };
 
-// Admin Analytics API
+// --------------------------------------------------
+// Bookings API
+// Backend mounted at /bookings
+// --------------------------------------------------
+
+export const bookingsApi = {
+  create: ({ event_id, ticket_quantity }) =>
+    request('/bookings/', {
+      method: 'POST',
+      body: {
+        event_id: String(event_id),
+        ticket_quantity,
+      },
+    }),
+
+  pay: ({ booking_id, payment_method }) =>
+    request('/bookings/pay', {
+      method: 'POST',
+      body: {
+        booking_id: String(booking_id),
+        payment_method,
+      },
+    }),
+};
+
+// --------------------------------------------------
+// Admin API
+// --------------------------------------------------
+
 export const adminApi = {
   getStats: () => request('/api/admin/stats'),
   getEvents: () => request('/api/admin/events'),
@@ -233,48 +346,53 @@ export const adminApi = {
   getVendors: () => request('/api/admin/vendors'),
 };
 
-// Vendors API (Full CRUD)
+// --------------------------------------------------
+// Vendors API
+// --------------------------------------------------
+
 export const vendorsApi = {
   getAll: (params = {}) => {
     const searchParams = new URLSearchParams();
-    if (params.service_id) searchParams.set('service_id', params.service_id);
-    if (params.q) searchParams.set('q', params.q);
+
+    if (params.service_id) {
+      searchParams.set('service_id', params.service_id);
+    }
+
+    if (params.q) {
+      searchParams.set('q', params.q);
+    }
+
     const query = searchParams.toString();
-    return request(`/api/vendors${query ? `?${query}` : ''}`);
+
+    return request(
+      `/api/vendors${query ? `?${query}` : ''}`
+    );
   },
 
-  getById: (id) => request(`/api/vendors/${id}`),
+  getById: (id) =>
+    request(`/api/vendors/${id}`),
 
-  create: (vendorData) => request('/api/vendors', {
-    method: 'POST',
-    body: vendorData,
-  }),
+  create: (vendorData) =>
+    request('/api/vendors', {
+      method: 'POST',
+      body: vendorData,
+    }),
 
-  update: (id, vendorData) => request(`/api/vendors/${id}`, {
-    method: 'PUT',
-    body: vendorData,
-  }),
+  update: (id, vendorData) =>
+    request(`/api/vendors/${id}`, {
+      method: 'PUT',
+      body: vendorData,
+    }),
 
-  delete: (id) => request(`/api/vendors/${id}`, {
-    method: 'DELETE',
-  }),
+  delete: (id) =>
+    request(`/api/vendors/${id}`, {
+      method: 'DELETE',
+    }),
 };
 
-// Event Vendors API (table: event_vendors)
-export const eventVendorsApi = {
-  getByEvent: (eventId) => request(`/api/events/${eventId}/vendors`),
-  assign: (eventId, payload) => request(`/api/events/${eventId}/vendors`, {
-    method: 'POST',
-    body: payload,
-  }),
-  update: (eventId, vendorId, payload) => request(`/api/events/${eventId}/vendors/${vendorId}`, {
-    method: 'PATCH',
-    body: payload,
-  }),
-  remove: (eventId, vendorId) => request(`/api/events/${eventId}/vendors/${vendorId}`, {
-    method: 'DELETE',
-  }),
-};
+// --------------------------------------------------
+// Default export
+// --------------------------------------------------
 
 export default {
   API_BASE_URL,
@@ -283,7 +401,7 @@ export default {
   services: servicesApi,
   auth: authApi,
   events: eventsApi,
+  bookings: bookingsApi,
   admin: adminApi,
   vendors: vendorsApi,
-  eventVendors: eventVendorsApi,
 };
