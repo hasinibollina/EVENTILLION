@@ -46,9 +46,15 @@ export default function Register() {
 
     if (!formData.password) {
       errors.password = 'Password is required';
-    } else if (formData.password.length < 8) {
-      errors.password = 'Password must be at least 8 characters';
-    }
+    }  else if (
+  formData.password.length < 8 ||
+  !/[A-Z]/.test(formData.password) ||
+  !/[a-z]/.test(formData.password) ||
+  !/[0-9]/.test(formData.password)
+) {
+  errors.password =
+    'Use at least 8 characters, including uppercase, lowercase and a number';
+}
 
     if (!formData.confirm_password) {
       errors.confirm_password = 'Confirm password is required';

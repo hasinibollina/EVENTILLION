@@ -121,18 +121,26 @@ def login(request: LoginRequest):
         )
 
 
+
 @router.post("/signup", status_code=status.HTTP_201_CREATED)
 def signup(request: SignupRequest):
-    if len(request.password) < 8:
+    password = request.password
+
+    if (
+        len(password) < 8
+        or not any(c.isupper() for c in password)
+        or not any(c.islower() for c in password)
+        or not any(c.isdigit() for c in password)
+    ):
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Password must be at least 8 characters",
+            status_code=400,
+            detail="Password must contain at least 8 characters, one uppercase letter, one lowercase letter, and one number.",
         )
 
     try:
         result = supabase.auth.sign_up({
             "email": request.email,
-            "password": request.password,
+            "password": password,
             "options": {
                 "data": {
                     "full_name": request.full_name,
@@ -147,7 +155,7 @@ def signup(request: SignupRequest):
             and len(result.user.identities) == 0
         ):
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
+                status_code=400,
                 detail="An account with this email already exists",
             )
 
@@ -163,27 +171,10 @@ def signup(request: SignupRequest):
             } if result.user else None,
         }
 
-    except AuthApiError as e:
-        err_msg = str(getattr(e, "message", "") or e).lower()
-        if "already registered" in err_msg or "already exists" in err_msg or "user already exists" in err_msg:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="An account with this email already exists",
-            )
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="An account with this email already exists" if "user" in err_msg else "Unable to register with these credentials",
-        )
     except HTTPException:
         raise
     except Exception as e:
-        err_msg = str(e).lower()
-        if "already registered" in err_msg or "already exists" in err_msg or "user already exists" in err_msg:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="An account with this email already exists",
-            )
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Unable to register with these credentials",
+            status_code=400,
+            detail=str(e),
         )
