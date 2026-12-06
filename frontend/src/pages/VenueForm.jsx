@@ -137,7 +137,15 @@ export default function VenueForm() {
     if (!formData.name.trim()) errors.name = 'Venue name is required';
     if (!formData.address.trim()) errors.address = 'Street address is required';
     if (!formData.city.trim()) errors.city = 'City is required';
+// Validate Indian mobile number (optional field)
+if (formData.contact_phone.trim()) {
+  const phone = formData.contact_phone.replace(/[\s-]/g, '');
 
+  if (!/^(?:\+91)?[6-9]\d{9}$/.test(phone)) {
+    errors.contact_phone =
+      'Enter a valid 10-digit mobile number (optionally with +91)';
+  }
+}
     const capacityNum = Number(formData.capacity);
     if (!formData.capacity || isNaN(capacityNum) || capacityNum <= 0) {
       errors.capacity = 'Capacity must be a positive number (> 0)';
@@ -362,21 +370,36 @@ export default function VenueForm() {
             </div>
 
             {/* Contact Phone */}
-            <div className="space-y-1.5">
-              <label htmlFor="venue-phone" className="block text-xs font-heading uppercase tracking-wider text-ink">
-                Contact Phone
-              </label>
-              <input
-                id="venue-phone"
-                name="contact_phone"
-                type="tel"
-                maxLength={20}
-                value={formData.contact_phone}
-                onChange={handleInputChange}
-                placeholder="+91 8023456789"
-                className="w-full px-4 py-3 bg-sand-dark/30 border border-sand-dark rounded-xl text-sm font-medium text-ink placeholder-ink/40 focus:outline-none focus:ring-2 focus:ring-wine focus:bg-sand transition-all"
-              />
-            </div>
+<div className="space-y-1.5">
+  <label
+    htmlFor="venue-phone"
+    className="block text-xs font-heading uppercase tracking-wider text-ink"
+  >
+    Contact Phone
+  </label>
+
+  <input
+    id="venue-phone"
+    name="contact_phone"
+    type="tel"
+    maxLength={20}
+    value={formData.contact_phone}
+    onChange={handleInputChange}
+    placeholder="+91 8023456789"
+    className={`w-full px-4 py-3 bg-sand-dark/30 border rounded-xl text-sm font-medium text-ink placeholder-ink/40 focus:outline-none focus:ring-2 focus:ring-wine focus:bg-sand transition-all ${
+      formErrors.contact_phone
+        ? 'border-red-500 ring-1 ring-red-500'
+        : 'border-sand-dark'
+    }`}
+    aria-invalid={Boolean(formErrors.contact_phone)}
+  />
+
+  {formErrors.contact_phone && (
+    <p className="text-xs text-red-700 font-semibold">
+      {formErrors.contact_phone}
+    </p>
+  )}
+</div>
 
             {/* Street Address */}
             <div className="md:col-span-2 space-y-1.5">
