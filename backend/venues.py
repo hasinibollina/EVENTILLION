@@ -1,10 +1,10 @@
 from datetime import datetime, time
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
-
+import re
 try:
     from backend.database import get_db
     from backend.routes.auth import get_current_user
@@ -16,6 +16,19 @@ except ImportError:
 
 
 router = APIRouter(prefix="/api/venues", tags=["Venues"])
+def validate_indian_phone(value):
+    if value is None or not value.strip():
+        return None
+
+    phone = value.strip()
+    cleaned_phone = phone.replace(" ", "").replace("-", "")
+
+    if not re.fullmatch(r"(?:\+91)?[6-9]\d{9}", cleaned_phone):
+        raise ValueError(
+            "Enter a valid 10-digit Indian mobile number, optionally with +91."
+        )
+
+    return phone
 
 
 # ============================================================
@@ -33,7 +46,10 @@ class VenueCreate(BaseModel):
     image_url: str | None = Field(default=None, max_length=500)
     opening_time: str | None = None
     closing_time: str | None = None
-
+    @field_validator("contact_phone")
+    @classmethod
+    def validate_contact_phone(cls, value):
+        return validate_indian_phone(value)
 
 class VenueUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=150)
@@ -48,6 +64,10 @@ class VenueUpdate(BaseModel):
     opening_time: str | None = None
     closing_time: str | None = None
 
+    @field_validator("contact_phone")
+    @classmethod
+    def validate_contact_phone(cls, value):
+        return validate_indian_phone(value)
 
 class OperatingHoursCreate(BaseModel):
     day_of_week: int = Field(ge=0, le=6)
