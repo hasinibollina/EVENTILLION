@@ -80,12 +80,15 @@ def login(request: LoginRequest):
 
         if not result.user or not result.session:
             raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
+                status_code=401,
                 detail="Invalid email or password",
             )
 
         role = get_profile_role(str(result.user.id))
-        full_name = (result.user.user_metadata or {}).get("full_name") or result.user.email.split("@")[0]
+        full_name = (
+            (result.user.user_metadata or {}).get("full_name")
+            or result.user.email.split("@")[0]
+        )
 
         return {
             "message": "Login successful",
@@ -100,28 +103,21 @@ def login(request: LoginRequest):
         }
 
     except AuthApiError as e:
-        err_msg = str(getattr(e, "message", "") or e).lower()
-        if "not confirmed" in err_msg or "email_not_confirmed" in err_msg:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Please confirm your email before logging in",
-            )
+        print("SUPABASE AUTH ERROR:", repr(e), flush=True)
+        print("ERROR MESSAGE:", getattr(e, "message", ""), flush=True)
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password",
+            status_code=401,
+            detail="Login failed. Check Render logs."
         )
+
     except HTTPException:
         raise
+
     except Exception as e:
-        err_msg = str(e).lower()
-        if "not confirmed" in err_msg or "email_not_confirmed" in err_msg:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Please confirm your email before logging in",
-            )
+        print("UNEXPECTED LOGIN ERROR:", repr(e), flush=True)
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password",
+            status_code=500,
+            detail="Unexpected login error"
         )
 
 
