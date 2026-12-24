@@ -274,6 +274,9 @@ export const eventsApi = {
   // Public list of events.
   getAll: () => request('/api/events'),
 
+  // Single event details with organizer & review summary.
+  getById: (id) => request(`/api/events/${id}`),
+
   // Events belonging to the logged-in user.
   getMine: () => request('/api/events/mine'),
 
@@ -316,6 +319,8 @@ export const eventsApi = {
 // --------------------------------------------------
 
 export const bookingsApi = {
+  getMine: () => request('/bookings/mine'),
+
   create: ({ event_id, ticket_quantity }) =>
     request('/bookings/', {
       method: 'POST',
@@ -332,6 +337,47 @@ export const bookingsApi = {
         booking_id: String(booking_id),
         payment_method,
       },
+    }),
+};
+
+// --------------------------------------------------
+// Reviews API
+// Backend mounted at /api/reviews
+// --------------------------------------------------
+
+export const reviewsApi = {
+  getByEvent: (eventId) => request(`/api/reviews/event/${eventId}`),
+
+  getEligibility: (eventId) => request(`/api/reviews/eligibility/${eventId}`),
+
+  getMine: () => request('/api/reviews/mine'),
+
+  getOrganizerSummary: () => request('/api/reviews/organizer/summary'),
+
+  create: ({ event_id, rating, comment, improvement_scope }) =>
+    request('/api/reviews/', {
+      method: 'POST',
+      body: {
+        event_id: Number(event_id),
+        rating: Number(rating),
+        comment: comment || null,
+        improvement_scope: improvement_scope || null,
+      },
+    }),
+
+  update: (reviewId, { rating, comment, improvement_scope }) =>
+    request(`/api/reviews/${reviewId}`, {
+      method: 'PUT',
+      body: {
+        rating: Number(rating),
+        comment: comment || null,
+        improvement_scope: improvement_scope || null,
+      },
+    }),
+
+  delete: (reviewId) =>
+    request(`/api/reviews/${reviewId}`, {
+      method: 'DELETE',
     }),
 };
 
@@ -402,6 +448,7 @@ export default {
   auth: authApi,
   events: eventsApi,
   bookings: bookingsApi,
+  reviews: reviewsApi,
   admin: adminApi,
   vendors: vendorsApi,
 };

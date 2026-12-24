@@ -38,6 +38,7 @@ create table reviews (
     event_id bigint not null,
     rating int not null check (rating between 1 and 5),
     comment text,
+    improvement_scope text,
     review_date timestamptz default now(),
 
     constraint fk_review_user
