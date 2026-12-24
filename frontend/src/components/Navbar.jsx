@@ -8,6 +8,7 @@ import { useToast } from '../context/ToastContext';
 export const NAV_ITEMS = [
   { label: 'Home', path: '/', allowedRoles: ['guest', 'organizer', 'admin'] },
   { label: 'Events', path: '/events', allowedRoles: ['guest', 'organizer', 'admin'] },
+  { label: 'My Bookings', path: '/my-bookings', allowedRoles: ['organizer', 'admin'] },
   { label: 'Manage Events', path: '/manage-events', allowedRoles: ['organizer', 'admin'] },
   { label: 'Manage Venues', path: '/admin/venues', allowedRoles: ['admin'] },
   { label: 'Manage Vendors', path: '/admin/vendors', allowedRoles: ['admin'] },

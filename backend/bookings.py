@@ -13,6 +13,11 @@ try:
 except ImportError:
     from database import get_db
 
+try:
+    from backend.reviews import ensure_improvement_scope_column
+except ImportError:
+    from reviews import ensure_improvement_scope_column
+
 
 router = APIRouter(
     prefix="/bookings",
@@ -430,6 +435,107 @@ def make_payment(
     except Exception as e:
         db.rollback()
 
+        raise HTTPException(
+            status_code=500,
+            detail=str(e)
+        )
+
+
+# ---------------------------------------------------------
+# MY BOOKINGS (WITH ATTENDANCE & REVIEW STATUS)
+# ---------------------------------------------------------
+
+@router.get("/mine")
+def get_my_bookings(
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user)
+):
+    ensure_improvement_scope_column()
+    user_id = str(current_user.id)
+
+    try:
+        rows = db.execute(
+            text("""
+                SELECT
+                    b.booking_id,
+                    b.event_id,
+                    b.booking_date,
+                    b.ticket_quantity,
+                    b.total_amount,
+                    LOWER(b.status) AS booking_status,
+                    e.title AS event_title,
+                    e.description AS event_description,
+                    e.start_time,
+                    e.end_time,
+                    e.ticket_price,
+                    LOWER(e.status) AS event_status,
+                    COALESCE(org.full_name, 'Event Organizer') AS organizer_name,
+                    COALESCE(c.name, 'Uncategorized') AS category,
+                    COALESCE(v.name, 'Unassigned') AS venue,
+                    COALESCE(v.city, 'N/A') AS city,
+                    COALESCE(p_latest.payment_status, 'pending') AS payment_status,
+                    p_latest.payment_method,
+                    p_latest.payment_date,
+                    (
+                        LOWER(COALESCE(p_latest.payment_status, '')) IN ('paid', 'completed', 'complete', 'success', 'successful')
+                    ) AS is_paid,
+                    (
+                        (e.end_time <= CURRENT_TIMESTAMP OR LOWER(e.status) = 'completed')
+                        AND LOWER(e.status) <> 'cancelled'
+                    ) AS event_ended,
+                    r.review_id,
+                    r.rating AS review_rating,
+                    r.comment AS review_comment,
+                    r.improvement_scope AS review_improvement_scope,
+                    r.review_date
+                FROM bookings b
+                JOIN events e ON e.event_id = b.event_id
+                LEFT JOIN public.profiles org ON org.id = e.organizer_id
+                LEFT JOIN categories c ON c.category_id = e.category_id
+                LEFT JOIN venues v ON v.venue_id = e.venue_id
+                LEFT JOIN LATERAL (
+                    SELECT p.payment_status, p.payment_method, p.payment_date
+                    FROM payments p
+                    WHERE p.booking_id = b.booking_id
+                    ORDER BY p.payment_id DESC
+                    LIMIT 1
+                ) p_latest ON TRUE
+                LEFT JOIN reviews r
+                       ON r.event_id = b.event_id
+                      AND r.user_id = b.user_id
+                WHERE b.user_id = :user_id
+                ORDER BY b.booking_id DESC
+            """),
+            {"user_id": user_id},
+        ).mappings().all()
+
+        bookings = []
+        for row in rows:
+            item = dict(row)
+            is_confirmed = item["booking_status"] == "confirmed"
+            is_paid = bool(item["is_paid"])
+            event_ended = bool(item["event_ended"])
+            has_attended = is_confirmed and is_paid and event_ended
+            has_review = item["review_id"] is not None
+
+            item["has_attended"] = has_attended
+            item["can_review"] = has_attended and not has_review
+            item["review"] = (
+                {
+                    "review_id": item["review_id"],
+                    "event_id": item["event_id"],
+                    "rating": item["review_rating"],
+                    "comment": item["review_comment"],
+                    "improvement_scope": item["review_improvement_scope"],
+                    "review_date": item["review_date"],
+                }
+                if has_review
+                else None
+            )
+            bookings.append(item)
+
+        return bookings
+    except Exception as e:
         raise HTTPException(
             status_code=500,
             detail=str(e)

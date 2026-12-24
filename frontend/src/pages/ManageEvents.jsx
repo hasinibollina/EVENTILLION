@@ -17,11 +17,15 @@ import {
   Ban,
   ArrowUpDown,
   RefreshCw,
+  Star,
+  MessageSquare,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import ConfirmModal from '../components/ConfirmModal';
-import { eventsApi, categoriesApi, venuesApi, vendorsApi, servicesApi } from '../api';
+import StarRating from '../components/StarRating';
+import ReviewCard from '../components/ReviewCard';
+import { eventsApi, categoriesApi, venuesApi, vendorsApi, servicesApi, reviewsApi } from '../api';
 
 // Values allowed by the events.status CHECK constraint in the database
 const STATUS_TABS = [
@@ -105,6 +109,27 @@ export default function ManageEvents() {
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
   const [eventToCancel, setEventToCancel] = useState(null);
   const [cancelling, setCancelling] = useState(false);
+
+  // Event reviews & improvement suggestions modal
+  const [reviewsModalOpen, setReviewsModalOpen] = useState(false);
+  const [reviewsEvent, setReviewsEvent] = useState(null);
+  const [reviewsData, setReviewsData] = useState(null);
+  const [loadingReviews, setLoadingReviews] = useState(false);
+
+  const handleOpenReviews = async (ev) => {
+    setReviewsEvent(ev);
+    setReviewsData(null);
+    setReviewsModalOpen(true);
+    setLoadingReviews(true);
+    try {
+      const data = await reviewsApi.getByEvent(ev.event_id);
+      setReviewsData(data);
+    } catch (err) {
+      toast.error(`Could not load reviews: ${err.message}`);
+    } finally {
+      setLoadingReviews(false);
+    }
+  };
 
   const isAdmin = user?.role?.toLowerCase() === 'admin';
 
@@ -432,6 +457,7 @@ export default function ManageEvents() {
                 <th className="p-4">Date & Time</th>
                 <th className="p-4">Ticket Price</th>
                 <th className="p-4">Sold / Capacity</th>
+                <th className="p-4">Rating</th>
                 <th className="p-4 text-center">Status</th>
                 <th className="p-4 text-right">Actions</th>
               </tr>
@@ -439,7 +465,7 @@ export default function ManageEvents() {
             <tbody className="divide-y divide-sand-dark/60 font-medium">
               {loading ? (
                 <tr>
-                  <td colSpan={8} className="p-10 text-center text-ink/60">
+                  <td colSpan={9} className="p-10 text-center text-ink/60">
                     Loading your events…
                   </td>
                 </tr>
@@ -516,6 +542,24 @@ export default function ManageEvents() {
                         </div>
                       </td>
 
+                      {/* Rating & Reviews */}
+                      <td className="p-4 whitespace-nowrap">
+                        {Number(ev.review_count || 0) > 0 && ev.avg_rating != null ? (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenReviews(ev)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-300/80 hover:bg-amber-100 transition-colors"
+                            title="View attendee reviews & improvement suggestions"
+                          >
+                            <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500" />
+                            <span className="font-bold text-ink">{Number(ev.avg_rating).toFixed(1)}</span>
+                            <span className="text-[10px] text-ink/65">({ev.review_count})</span>
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-ink/45">No reviews</span>
+                        )}
+                      </td>
+
                       {/* Status */}
                       <td className="p-4 text-center whitespace-nowrap">
                         <span
@@ -527,9 +571,19 @@ export default function ManageEvents() {
                         </span>
                       </td>
 
-                      {/* Actions: Edit, Cancel */}
+                      {/* Actions: Reviews, Edit, Cancel */}
                       <td className="p-4 text-right whitespace-nowrap">
                         <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenReviews(ev)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-sand-dark bg-sand text-ink hover:bg-amber-50 hover:border-amber-400 text-xs font-semibold transition-all shadow-sm"
+                            title="View Attendee Reviews & Scope for Improvement"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5 text-wine" />
+                            <span>Reviews</span>
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => handleOpenEdit(ev)}
@@ -561,7 +615,7 @@ export default function ManageEvents() {
                 })
               ) : (
                 <tr>
-                  <td colSpan={8} className="p-10 text-center text-ink/60">
+                  <td colSpan={9} className="p-10 text-center text-ink/60">
                     {events.length === 0
                       ? <>You haven't created any events yet. Click <strong>"Create Event"</strong> to add one.</>
                       : 'No events match this filter.'}
@@ -855,6 +909,73 @@ export default function ManageEvents() {
           setEventToCancel(null);
         }}
       />
+
+      {/* Event Reviews & Improvement Suggestions Modal */}
+      {reviewsModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-ink/60 backdrop-blur-sm animate-fadeIn"
+        >
+          <div className="bg-sand text-ink rounded-2xl max-w-2xl w-full border border-sand-dark shadow-poster p-6 relative max-h-[90vh] overflow-y-auto space-y-5">
+            <button
+              type="button"
+              onClick={() => setReviewsModalOpen(false)}
+              className="absolute top-4 right-4 text-ink/50 hover:text-ink p-1 rounded-lg focus:outline-none focus:ring-2 focus:ring-wine"
+              aria-label="Close reviews dialog"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <div className="pr-8">
+              <div className="flex items-center gap-2 text-xs font-heading uppercase tracking-wider text-wine mb-1">
+                <Star className="w-4 h-4 fill-amber-500 text-amber-500" />
+                <span>Attendee Reviews & Scope for Improvement</span>
+              </div>
+              <h3 className="font-heading text-xl uppercase tracking-tight text-ink">
+                {reviewsEvent?.title}
+              </h3>
+            </div>
+
+            {loadingReviews ? (
+              <div className="py-10 text-center text-sm text-ink/60">
+                Loading attendee feedback…
+              </div>
+            ) : (
+              <>
+                <div className="rounded-xl bg-sand-dark/35 border border-sand-dark p-4 flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <span className="font-heading text-3xl text-wine">
+                      {reviewsData?.avg_rating != null
+                        ? Number(reviewsData.avg_rating).toFixed(1)
+                        : '—'}
+                    </span>
+                    <div>
+                      <StarRating value={reviewsData?.avg_rating || 0} readOnly size="sm" />
+                      <p className="text-xs text-ink/70 mt-0.5">
+                        {reviewsData?.review_count || 0}{' '}
+                        {(reviewsData?.review_count || 0) === 1 ? 'review' : 'reviews'}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {reviewsData?.reviews?.length > 0 ? (
+                  <div className="space-y-4">
+                    {reviewsData.reviews.map((rev) => (
+                      <ReviewCard key={rev.review_id} review={rev} />
+                    ))}
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-dashed border-sand-dark p-8 text-center text-sm text-ink/65">
+                    No attendees have submitted reviews for this event yet.
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

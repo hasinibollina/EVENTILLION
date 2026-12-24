@@ -84,22 +84,33 @@ def check_status(value):
         )
 
 
-# Event rows with category/venue names and ticket totals, used by the list endpoints
+# Event rows with category/venue names, organizer, review stats, and ticket totals
 EVENT_LIST_SQL = """
     SELECT e.event_id, e.title, e.description, e.organizer_id,
            e.category_id, e.venue_id, e.start_time, e.end_time,
            e.ticket_price, e.capacity, e.status, e.created_at,
+           COALESCE(org.full_name, 'Event Organizer') AS organizer_name,
            COALESCE(c.name, 'Uncategorized') AS category,
            COALESCE(v.name, 'Unassigned')    AS venue,
            COALESCE(v.city, 'N/A')           AS city,
-           COALESCE(SUM(b.ticket_quantity) FILTER (WHERE b.status <> 'cancelled'), 0) AS tickets_sold,
-           COALESCE(SUM(b.total_amount)   FILTER (WHERE b.status <> 'cancelled'), 0) AS revenue
+           COALESCE(SUM(b.ticket_quantity) FILTER (WHERE LOWER(b.status) <> 'cancelled'), 0) AS tickets_sold,
+           COALESCE(SUM(b.total_amount)   FILTER (WHERE LOWER(b.status) <> 'cancelled'), 0) AS revenue,
+           rev.avg_rating,
+           COALESCE(rev.review_count, 0) AS review_count
     FROM events e
+    LEFT JOIN public.profiles org ON org.id = e.organizer_id
     LEFT JOIN categories c ON c.category_id = e.category_id
     LEFT JOIN venues     v ON v.venue_id    = e.venue_id
     LEFT JOIN bookings   b ON b.event_id    = e.event_id
+    LEFT JOIN (
+        SELECT event_id,
+               ROUND(AVG(rating)::numeric, 2) AS avg_rating,
+               COUNT(*) AS review_count
+        FROM reviews
+        GROUP BY event_id
+    ) rev ON rev.event_id = e.event_id
     {where}
-    GROUP BY e.event_id, c.name, v.name, v.city
+    GROUP BY e.event_id, org.full_name, c.name, v.name, v.city, rev.avg_rating, rev.review_count
     ORDER BY e.start_time
 """
 
@@ -116,7 +127,14 @@ def list_events():
     try:
         with engine.connect() as conn:
             rows = conn.execute(text(EVENT_LIST_SQL.format(where=""))).mappings().all()
-            return [dict(row) for row in rows]
+            return [
+                {
+                    **dict(row),
+                    "avg_rating": float(row["avg_rating"]) if row["avg_rating"] is not None else None,
+                    "review_count": int(row["review_count"] or 0),
+                }
+                for row in rows
+            ]
     except Exception:
         logger.exception("Could not list events")
         raise HTTPException(status_code=503, detail="Could not load events")
@@ -132,7 +150,14 @@ def list_my_events(user=Depends(require_event_manager)):
                 text(EVENT_LIST_SQL.format(where="WHERE e.organizer_id = :organizer_id")),
                 {"organizer_id": str(user.id)},
             ).mappings().all()
-            return [dict(row) for row in rows]
+            return [
+                {
+                    **dict(row),
+                    "avg_rating": float(row["avg_rating"]) if row["avg_rating"] is not None else None,
+                    "review_count": int(row["review_count"] or 0),
+                }
+                for row in rows
+            ]
     except Exception:
         logger.exception("Could not list user's events")
         raise HTTPException(status_code=503, detail="Could not load your events")
@@ -143,7 +168,7 @@ def get_event(event_id: int):
     try:
         with engine.connect() as conn:
             row = conn.execute(
-                text(f"SELECT {EVENT_COLUMNS} FROM events WHERE event_id = :event_id"),
+                text(EVENT_LIST_SQL.format(where="WHERE e.event_id = :event_id")),
                 {"event_id": event_id},
             ).mappings().one_or_none()
     except Exception:
@@ -152,7 +177,11 @@ def get_event(event_id: int):
 
     if row is None:
         raise HTTPException(status_code=404, detail="Event not found")
-    return dict(row)
+    return {
+        **dict(row),
+        "avg_rating": float(row["avg_rating"]) if row["avg_rating"] is not None else None,
+        "review_count": int(row["review_count"] or 0),
+    }
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)

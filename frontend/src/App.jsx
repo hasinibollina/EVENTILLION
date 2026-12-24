@@ -9,6 +9,8 @@ import ProtectedRoute from './components/ProtectedRoute';
 // Pages
 import Home from './pages/Home';
 import Events from './pages/Events';
+import EventDetail from './pages/EventDetail';
+import MyBookings from './pages/MyBookings';
 import Venues from './pages/Venues';
 import VenueDetail from './pages/VenueDetail';
 import VenueForm from './pages/VenueForm';
@@ -32,10 +34,21 @@ export default function App() {
                 {/* Public Routes */}
                 <Route path="/" element={<Home />} />
                 <Route path="/events" element={<Events />} />
+                <Route path="/events/:id" element={<EventDetail />} />
                 <Route path="/venues" element={<Venues />} />
                 <Route path="/venues/:id" element={<VenueDetail />} />
                 <Route path="/login" element={<Login />} />
                 <Route path="/register" element={<Register />} />
+
+                {/* Authenticated User Routes */}
+                <Route
+                  path="/my-bookings"
+                  element={
+                    <ProtectedRoute>
+                      <MyBookings />
+                    </ProtectedRoute>
+                  }
+                />
 
                 {/* Organizer & Admin Routes */}
                 <Route
