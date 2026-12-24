@@ -6,9 +6,11 @@ vendors, venues, and lookup endpoints.
 
 import logging
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 try:
     from backend.routes.auth import router as auth_router
@@ -84,6 +86,15 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(SQLAlchemyError)
+def handle_sqlalchemy_error(_request: Request, exc: SQLAlchemyError):
+    logger.error("Database error: %s", exc)
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "Database unavailable. Check backend/.env and database status."},
+    )
 
 
 # ============================================================
