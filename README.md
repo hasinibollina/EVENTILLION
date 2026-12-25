@@ -1,134 +1,196 @@
-# Eventilion
+# Eventilion — Event & Venue Management System
 
-**Full-Stack Event, Venue & Vendor Management Platform**  
-**Live Application:** [https://dbms-project-blond-psi.vercel.app/](https://dbms-project-blond-psi.vercel.app/)  
+**Live Site:** [https://dbms-project-blond-psi.vercel.app/](https://dbms-project-blond-psi.vercel.app/)  
 **Domain:** Relational Database Management Systems (DBMS) & Full-Stack Web Engineering
 
----
-
-## 1. Overview
-
-**Eventilion** is a full-stack Event, Venue, and Vendor Management platform built to streamline how events are scheduled, hosted, booked, and reviewed.
-
-The platform brings **event organizers, venue administrators, service vendors, and attendees** together in a single workflow—connecting normalized PostgreSQL data integrity with a responsive **React + Tailwind CSS** interface and a **Python FastAPI** backend.
-
-From checking venue operating hours and preventing double-bookings at the database level to reserving seats atomically, generating UPI QR payments, and collecting verified attendee 1–5 star reviews with improvement feedback, Eventilion ensures every stage of an event is reliable, transparent, and data-driven.
-
-> **Our vision:** Event management should be conflict-free for organizers, verifiable for attendees, and backed by database guarantees at every step.
+**Eventilion** is a full-stack Event, Venue, and Vendor Management platform built with PostgreSQL, SQLAlchemy, FastAPI, Supabase Auth, and React. Organizers create events and pick venues and vendors, attendees book and pay for tickets and submit verified 1–5 star reviews, and admins monitor analytics across every event, venue, and vendor.
 
 ---
 
-## 2. Problem Statement
+## 1. Overview & Problem Solved
 
-Organizers, venue managers, and attendees frequently run into operational gaps when managing events across disconnected tools:
+Managing events across disconnected tools often leads to **venue double-bookings**, **scheduling outside operating hours**, **conflicting vendor assignments**, **ticket overselling under concurrent requests**, and **unverified event reviews**.
 
-- **Venue Double-Bookings & Timing Conflicts:** Overlapping events scheduled at the same hall or outside daily operating hours.
-- **Unstructured Vendor Coordination:** Hiring multiple conflicting vendors for the same service category without centralized cost tracking.
-- **Ticket Overselling Under Concurrency:** Simultaneous booking requests exceeding venue capacity when seat checks are not atomic.
-- **Unverified Event Feedback:** Generic or spam reviews from users who never attended the event, with no structured way to suggest improvements to organizers.
-- **Fragmented Analytics:** Difficulty tracking ticket revenue, venue utilization, and vendor engagement across multiple tables.
+Eventilion addresses these gaps by enforcing critical business invariants both in the **FastAPI** layer and directly inside **PostgreSQL** (triggers, row-level locks, composite keys, and Row-Level Security):
 
-Traditional event listing pages often lack true relational constraints, transaction locking, and verified attendance checks. **Eventilion** solves these problems with database-enforced invariants, role-based workflows, and end-to-end attendee verification.
-
----
-
-## 3. Proposed Solution
-
-Eventilion delivers an end-to-end event lifecycle pipeline across six core stages:
-
-1. **Venue & Operating Schedule Setup:** Admins register venues with seat capacity, hourly pricing, validated contact numbers, and 7-day schedules (`VenueOperatingHours`), enabling real-time open/closed status calculation.
-2. **Conflict-Free Event Creation:** Organizers create and manage events while a PostgreSQL trigger (`trg_check_event_venue_conflict`) and availability endpoint prevent overlapping active bookings at the same venue.
-3. **One-Vendor-Per-Service Assignment:** Organizers link vetted vendors from the admin-managed directory to their events, enforcing at most one vendor per service type with agreed cost tracking.
-4. **Atomic Ticket Reservation & Payment:** Attendees browse events using multi-criteria filters, lock seats inside `FOR UPDATE` transactions to prevent overselling, and confirm payment via **UPI (QR Code)** or **Net Banking**.
-5. **Verified Attendee Reviews & Scope for Improvement:** Users who have a confirmed, paid booking for an ended or completed event can submit a **1–5 star rating**, a **written review**, and **scope for improvement** suggestions.
-6. **Executive Analytics & Organizer Insights:** Admins monitor platform-wide KPIs, 12-week registration trends, and category revenue charts, while organizers inspect attendee ratings and improvement feedback on their hosted events.
-
-### Additional Safeguards & User Workflows
-- **Pending Payment Completion:** Attendees can complete unfinished bookings directly from **My Bookings** (`/my-bookings`).
-- **Organizer Event Lifecycle:** Organizers can filter, edit, or soft-cancel events (`published`, `draft`, `completed`, `cancelled`) and review assigned vendors in **Manage Events** (`/manage-events`).
-- **Graceful Fallback Directory:** Public event discovery preserves browsing with client-side seed data and clear status notices if the API is temporarily unreachable.
+- **Conflict-Free Scheduling:** Database trigger `trg_check_event_venue_conflict` prevents overlapping active events at the same venue (`ERRCODE = '23P01'`), paired with venue availability checks and 7-day operating hours.
+- **One Vendor per Service:** Organizers select at most one vendor per service category (`catering`, `decoration`, `photography`, etc.) per event with agreed cost tracking.
+- **Atomic Bookings & Payments:** Row-level locking (`SELECT ... FOR UPDATE`) prevents overbooking beyond capacity, followed by UPI (QR code) or Net Banking payment confirmation.
+- **Verified Attendee Reviews:** Only users with a confirmed, paid booking for an ended or completed event can submit a **1–5 star rating**, a **written review**, and **scope for improvement** suggestions.
 
 ---
 
-## 4. Technical Architecture
+## 2. Tech Stack & Hosting
 
-### Technology Stack
-
-| Component | Technology |
-| --- | --- |
-| **Frontend** | React 19, Vite 8, React Router DOM 7, Tailwind CSS 3 |
-| **UI, Icons & Charts** | Lucide React, Recharts 3, `qrcode.react` |
-| **Design System** | Custom `Wine & Sand` tokens (`Archivo Black` & `Inter`) |
-| **Backend API** | Python, FastAPI, Uvicorn, Pydantic (`email-validator`) |
-| **ORM & Database Driver** | SQLAlchemy, `pg8000` |
-| **Database** | PostgreSQL (Supabase) with PL/pgSQL triggers & constraints |
-| **Authentication & RBAC** | Supabase Auth (`supabase`, `gotrue`), Bearer JWT, `public.profiles` RLS |
-| **Code Quality & Hosting** | Oxlint, Vercel (`https://dbms-project-blond-psi.vercel.app/`) |
-
-### Database-Driven Architecture
-
-A core principle of Eventilion is enforcing business invariants **both at the API layer and directly inside PostgreSQL**:
-
-- **Normalized Schema:** Separates concerns across `public.profiles`, `categories`, `venues`, `venueoperatinghours`, `services`, `vendors`, `events`, `event_vendors`, `ticket_type`, `bookings`, `payments`, and `reviews`.
-- **Conflict Prevention Trigger:** `check_event_venue_conflict()` inspects active events on `INSERT` or `UPDATE` and raises SQLSTATE `23P01` if time ranges overlap at the same venue.
-- **Composite Integrity for Vendors:** `event_vendors` uses a composite foreign key `(vendor_id, service_id)` and a unique constraint `(event_id, service_id)` so an event never books two vendors for the same service.
-- **Clean Aggregation Queries:** Event listings and admin analytics use isolated SQL `GROUP BY` subqueries and `LATERAL` joins so multi-table metrics (tickets sold, revenue, average star rating, review count) never double-count rows.
+| Layer | Technology | Hosted on |
+|-------|------------|-----------|
+| **Database** | PostgreSQL (PL/pgSQL triggers, constraints, RLS) | Supabase |
+| **Authentication** | Supabase Auth (email + password, email confirmation, JWT) | Supabase |
+| **Backend** | Python, FastAPI, Uvicorn, SQLAlchemy, `pg8000`, Pydantic | Render |
+| **Frontend** | React 19, Vite 8, React Router 7, Tailwind CSS 3, Recharts, `qrcode.react` | Vercel |
 
 ---
 
-## 5. Data Integrity, Privacy & Safety
+## 3. Features by Role
 
-Eventilion incorporates database and application safeguards to protect user accounts and transaction accuracy:
+**Everyone (Public)**
+- Browse and search events and venues; filter events by category, city, date range, and price
+- Inspect event details (`/events/:id`), organizer attribution, average star rating, 5★–1★ rating distribution, and verified attendee reviews
+- Inspect venue details (`/venues/:id`) with 7-day weekly operating hours and real-time open/closed status
+- Sign up (with email confirmation and password strength checks) and log in
 
-- **Role-Based Access Control (RBAC):** User roles (`admin`, `organizer`) are stored in `public.profiles` with Row-Level Security enabled—revoking direct `INSERT`/`UPDATE`/`DELETE` privileges from browser clients (`anon`, `authenticated`).
-- **Automatic Profile Sync Trigger:** `handle_new_user()` automatically creates a `public.profiles` record on Supabase Auth signup.
-- **ACID Row-Level Locking:** `POST /bookings/` locks the target `events` row (`SELECT ... FOR UPDATE`) before computing remaining capacity, preventing concurrent overbooking.
-- **Verified Review Enforcement:** Reviews require a `confirmed` booking, a `paid` payment record, and an ended or `completed` event; duplicate reviews per user and event are blocked by `unique_user_event_review`.
-- **Strict Input Validation:** Enforces password strength (8+ characters with uppercase, lowercase, and digit), Indian mobile phone formatting (`+91` / 10 digits) on venues, non-negative pricing, and valid `start_time < end_time` windows.
+**Attendees & Organizers**
+- **Book & Pay (`/events`):** Reserve tickets atomically and pay via **UPI (QR code)** or **Net Banking** (`PaymentModal`)
+- **My Bookings (`/my-bookings`):** View upcoming, pending-payment, and attended bookings; complete pending payments; and submit, edit, or delete **1–5 star reviews** and **Scope for Improvement** feedback for attended events
+- **Manage Events (`/manage-events`):** Create, edit, and cancel your own events, assign one vendor per service, view sold/capacity counts, and inspect attendee reviews and improvement suggestions
 
----
+**Admins**
+- **Admin Panel (`/admin`):** View platform KPIs (events, registrations, revenue, venues, vendors, average rating), 12-week registration velocity chart, revenue-by-category chart, and sortable/searchable ledgers
+- **Manage Venues (`/admin/venues`) & Manage Vendors (`/admin/vendors`):** Full CRUD for venues (including 7-day operating hours and Indian mobile phone validation) and service vendors
 
-## 6. Expected Impact
-
-### Operational Impact
-- Eliminates manual venue scheduling clashes through database-level overlap checks.
-- Simplifies multi-vendor event planning with per-service vendor tracking and agreed-cost visibility.
-- Prevents ticket overselling during high-demand registrations.
-
-### Technical Impact
-- Demonstrates real-world relational DBMS design: normalization, foreign-key cascades, composite keys, PL/pgSQL triggers, row-level locks, and RLS policies.
-- Bridges PostgreSQL relational integrity with modern FastAPI REST endpoints and React SPA state management.
-
-### User & Organizer Impact
-- Gives attendees a transparent view of event schedules, pricing, organizers, and verified peer ratings.
-- Gives organizers actionable **Scope for Improvement** feedback tied strictly to verified attendees.
+> Roles are stored in `public.profiles`. New signups default to `organizer` via the `handle_new_user()` trigger; an admin is promoted by updating their role to `admin` in Supabase.
 
 ---
 
-## 7. Future Scope
+## 4. Project Structure
 
-Eventilion's schema and modular API structure support straightforward expansion:
-
-- **Multi-Tier Ticketing:** Activate the existing `ticket_type` table (`VIP`, `Early Bird`, `General`) with tier-specific pricing and quotas.
-- **QR Ticket Verification at Entry:** Validate generated booking QR passes at venue check-in and record attendance timestamps.
-- **Live Payment Gateway Webhooks:** Connect `payments.transaction_ref` to automated UPI/gateway webhook verification and refund workflows.
-- **Automated Organizer Reports & Notifications:** Send email reminders after events end to prompt attendee ratings and summarize improvement suggestions for organizers.
+```text
+dbms_project/
+├── backend/
+│   ├── main.py              FastAPI app, CORS, SQLAlchemyError handler, lookup endpoints
+│   ├── database.py          SQLAlchemy engine and get_db() (.env loader)
+│   ├── supabase_client.py   Supabase client initialization
+│   ├── routes/auth.py       /api/auth login, signup, get_current_user
+│   ├── events.py            /api/events CRUD, /mine, and event-vendor assignment
+│   ├── venues.py            /api/venues CRUD, operating hours, availability check
+│   ├── vendors.py           /api/vendors CRUD
+│   ├── bookings.py          /bookings (create booking, pay, /mine)
+│   ├── reviews.py           /api/reviews CRUD, event summary, eligibility, organizer summary
+│   ├── admin.py             /api/admin analytics (admin only)
+│   └── test_connection.py   PostgreSQL connectivity verification script
+├── database/                SQL scripts (tables, constraints, seeds, triggers, migrations)
+├── frontend/
+│   ├── src/pages/           Home, Events, EventDetail, MyBookings, Venues, VenueDetail,
+│   │                        VenueForm, ManageEvents, ManageVenues, ManageVendors, AdminPanel,
+│   │                        Login, Register, NotFound
+│   ├── src/components/      Navbar, Footer, EventCard, VenueCard, PaymentModal, StarRating,
+│   │                        ReviewForm, ReviewModal, ReviewCard, HoursEditor, ConfirmModal, etc.
+│   ├── src/api.js           Centralized Fetch API client
+│   └── vercel.json          SPA rewrite so page refresh works on Vercel
+└── requirements             Python dependencies
+```
 
 ---
 
-## 8. Target Users
+## 5. Database Design & Integrity Safeguards
 
-- **Event Organizers:** Create and manage events, assign service vendors, monitor ticket sales, and read attendee reviews and improvement suggestions.
-- **Event Attendees:** Discover events by category, city, date, and price; reserve and pay for tickets; and rate attended events on a 1–5 star scale.
-- **Venue & Platform Administrators:** Manage active venues, weekly operating hours, and vendor directories while tracking revenue and utilization analytics.
+**Main Tables:** `public.profiles`, `categories`, `venues`, `venueoperatinghours`, `services`, `vendors`, `events`, `event_vendors`, `ticket_type`, `bookings`, `payments`, `reviews`.
+
+- **Auth & RBAC:** `events.organizer_id`, `bookings.user_id`, and `reviews.user_id` reference `auth.users(id)`. `public.profiles` enables Row-Level Security and revokes direct writes from `anon`/`authenticated` clients.
+- **Venue Clash Trigger:** `check_event_venue_conflict()` (`database/venue_hours_and_conflict_trigger.sql`) blocks overlapping non-cancelled events at the same venue.
+- **Composite Vendor Integrity:** `event_vendors` enforces one vendor per service per event (`UNIQUE (event_id, service_id)` and composite FK to `vendors(vendor_id, service_id)`).
+- **Statuses:**
+  - Events: `draft`, `published`, `cancelled`, `completed`
+  - Bookings: `pending`, `confirmed`, `cancelled`
+  - Payments: `pending`, `paid`, `failed`, `refunded`
+- **Unique Review Constraint:** `unique_user_event_review` ensures one review per `(user_id, event_id)`, storing `rating` (`1–5`), `comment`, and `improvement_scope`.
+
+Run the scripts in `database/` in the Supabase SQL Editor (tables first, then constraints, seed data, triggers, and `reviews_improvement_scope.sql`).
 
 ---
 
-## 9. Conclusion
+## 6. API Overview
 
-**Eventilion** brings structure, reliability, and transparency to event management by combining a normalized **PostgreSQL** relational core, a **FastAPI** service layer, **Supabase Auth**, and a responsive **React** interface.
+| Area | Endpoints |
+|------|-----------|
+| **Auth** | `POST /api/auth/signup`, `POST /api/auth/login` |
+| **Events** | `GET /api/events`, `GET /api/events/mine`, `GET /api/events/{id}`, `POST /api/events`, `PUT/DELETE /api/events/{id}` |
+| **Event Vendors** | `GET/POST /api/events/{id}/vendors`, `DELETE /api/events/{id}/vendors/{vendor_id}` |
+| **Venues** | `GET/POST /api/venues/`, `GET/PUT/DELETE /api/venues/{id}`, `GET /api/venues/{id}/availability`, `/api/venues/{id}/operating-hours`, `/api/venues/operating-hours/{hours_id}` |
+| **Vendors** | `GET/POST /api/vendors`, `PUT/DELETE /api/vendors/{id}` |
+| **Bookings** | `POST /bookings/`, `POST /bookings/pay`, `GET /bookings/mine` |
+| **Reviews** | `GET /api/reviews/event/{id}`, `GET /api/reviews/eligibility/{id}`, `GET /api/reviews/mine`, `GET /api/reviews/organizer/summary`, `POST /api/reviews/`, `PUT/DELETE /api/reviews/{id}` |
+| **Admin** | `GET /api/admin/stats`, `/api/admin/events`, `/api/admin/venues`, `/api/admin/vendors` (admin only) |
+| **Lookups** | `GET /api/categories`, `GET /api/services`, `GET /api/venue-hours` |
 
-From conflict-free venue booking and atomic ticket payments to verified 1–5 star attendee reviews with constructive improvement feedback, Eventilion turns every stage of hosting and attending an event into a cohesive, dependable workflow.
+Protected endpoints require `Authorization: Bearer <access token>`. Expired tokens return `401` and redirect the user to `/login`.
+
+---
+
+## 7. Run Locally
+
+Requires **Python 3.10+**, **Node.js 18+**, and Supabase project credentials.
+
+### 1. Backend
+
+Create `backend/.env` (git-ignored — never commit it):
+
+```env
+DATABASE_URL=postgresql+pg8000://USER:PASSWORD@HOST:6543/postgres
+SUPABASE_URL=https://YOUR-PROJECT.supabase.co
+SUPABASE_KEY=YOUR_ANON_PUBLIC_KEY
+```
+
+`DATABASE_URL` uses the Supabase **Session pooler** string prefixed with `postgresql+pg8000://`. Always use the anon/publishable key for `SUPABASE_KEY` (never `service_role`).
+
+```bash
+cd backend
+pip install -r ../requirements
+python -m uvicorn main:app --reload
+```
+
+Interactive API docs open at `http://localhost:8000/docs`.
+
+### 2. Frontend
+
+Create `frontend/.env`:
+
+```env
+VITE_API_URL=http://localhost:8000
+```
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+The frontend runs at `http://localhost:5173`. Start the backend first so API requests succeed.
+
+---
+
+## 8. Deployment
+
+- **Backend (Render):** Set `DATABASE_URL`, `SUPABASE_URL`, and `SUPABASE_KEY`. Note that Render's free tier sleeps when idle, so the first request after inactivity may take up to a minute.
+- **Frontend (Vercel):** Set root directory to `frontend` and configure `VITE_API_URL` to your Render backend URL (no trailing slash). Redeploy without build cache after updating `VITE_API_URL` since Vite bakes env vars at build time.
+- **Supabase Auth URL Configuration:** Set **Site URL** to your Vercel URL and add `https://YOUR-SITE.vercel.app/**` (and `http://localhost:5173/**` for local dev) under **Redirect URLs** so email confirmation links work properly.
+
+---
+
+## 9. Common Problems & Security Notes
+
+| Message / Issue | Cause and Fix |
+|-----------------|---------------|
+| `Cannot connect to backend server` | Backend is not running, Render is waking up, or `VITE_API_URL` is misconfigured on Vercel |
+| `uvicorn is not recognized` | Run `python -m uvicorn main:app --reload` |
+| `Missing SUPABASE_URL or SUPABASE_KEY` | `backend/.env` (or Render env vars) is missing or incomplete |
+| `Invalid or expired authentication token` | Session token expired (~1 hr); log in again |
+| Confirmation email link fails | Update Supabase **Site URL** and **Redirect URLs** (see Deployment) |
+| `Invalid email or password` on live site only | Render's Supabase env keys differ from local `.env` |
+| Page refresh returns 404 on Vercel | Ensure `frontend/vercel.json` is present in the deployed `frontend` root |
+
+**Security:** `.env` files are git-ignored; never commit credentials or use `service_role` keys in client/repo configs. Admin endpoints verify `public.profiles.role = 'admin'` on every request.
+
+---
+
+## 10. Future Scope
+
+- Multi-tier ticket inventory (`VIP`, `Early Bird`, `General`) using the `ticket_type` table
+- QR code ticket scanning at venue entry to mark physical check-in attendance
+- Live payment gateway webhook verification via `payments.transaction_ref`
+- Automated post-event review reminders and organizer feedback summaries
+
+---
 
 **Eventilion** — *Reserve. Host. Experience.*
 
