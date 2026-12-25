@@ -183,15 +183,6 @@ The frontend runs at `http://localhost:5173`. Start the backend first so API req
 
 ---
 
-## 10. Future Scope
-
-- Multi-tier ticket inventory (`VIP`, `Early Bird`, `General`) using the `ticket_type` table
-- QR code ticket scanning at venue entry to mark physical check-in attendance
-- Live payment gateway webhook verification via `payments.transaction_ref`
-- Automated post-event review reminders and organizer feedback summaries
-
----
-
 **Eventilion** — *Reserve. Host. Experience.*
 
 Developed by Hasini, Sneha, and Susmita.
